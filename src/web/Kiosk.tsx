@@ -97,6 +97,9 @@ export default function Kiosk() {
   const [outcome, setOutcome] = useState<Outcome>({ kind: 'idle' });
   const [unsaved, setUnsaved] = useState(0);
   const [failed, setFailed] = useState(0);
+  /** null = nothing to probe (stub mode) or not answered yet. */
+  const [linkUp, setLinkUp] = useState<boolean | null>(null);
+  const [serverDown, setServerDown] = useState(false);
   const [mode, setMode] = useState('stub');
   const timer = useRef<number | null>(null);
   const keys = useRef<Keystroke[]>([]);
@@ -119,13 +122,23 @@ export default function Kiosk() {
 
   useEffect(() => {
     const poll = async () => {
-      const { body } = await api<{ pending: number; unsynced: number; failed: number; mode: string }>('/api/state');
+      const { body, networkError } = await api<{
+        pending: number;
+        unsynced: number;
+        failed: number;
+        mode: string;
+        link?: { online: boolean | null };
+      }>('/api/state');
+      // The page is served by this same server, so no answer at all means the server is
+      // gone — a different fault from "the uplink is down", and a different remedy.
+      setServerDown(networkError);
       if (!body) return;
       // Queue length alone reads zero once retries are exhausted, which would show
       // "saved" for a tap that never reached the sheet.
       setUnsaved(body.pending + body.unsynced);
       setFailed(body.failed);
       setMode(body.mode);
+      setLinkUp(body.link?.online ?? null);
     };
     void poll();
     const id = window.setInterval(() => void poll(), 5000);
@@ -212,6 +225,13 @@ export default function Kiosk() {
           <span className="badge badge--ok">Tersimpan</span>
         )}
         {mode === 'stub' && <span className="badge badge--stub">stub mode — not writing to Google</span>}
+        {/* An uplink that dies looks perfect from here: every request still answers,
+            because they all go to 127.0.0.1. Say so before the taps start queueing. */}
+        {serverDown ? (
+          <span className="badge badge--err">Server tidak merespons</span>
+        ) : linkUp === false ? (
+          <span className="badge badge--warn">Google tidak terhubung · tap tetap tersimpan</span>
+        ) : null}
       </footer>
     </div>
   );

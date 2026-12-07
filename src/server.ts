@@ -9,6 +9,7 @@ import { Ledger, type TapRecord } from './core/ledger.js';
 import { Roster } from './core/roster.js';
 import { SyncQueue } from './core/syncQueue.js';
 import { requeueFailed } from './core/recovery.js';
+import { Connectivity } from './core/connectivity.js';
 import { decode, explain } from './core/uid.js';
 import { mergeRoster, parseRosterText, rosterToCsv } from './core/import.js';
 import { GoogleSheetsSink, StubSink } from './sheets/sheets.js';
@@ -104,6 +105,15 @@ if (Number.isFinite(RETRY_FAILED_MS) && RETRY_FAILED_MS > 0) {
   }, RETRY_FAILED_MS).unref();
 }
 
+// Nothing else notices a dead uplink: the kiosk's own requests all go to 127.0.0.1 and
+// keep succeeding. Stub mode has nothing to probe, so the state stays null there.
+const PROBE_MS = Number(process.env.PROBE_MS ?? 30_000);
+const connectivity = new Connectivity(
+  MODE === 'live' && sink instanceof GoogleSheetsSink ? () => sink.ping() : null,
+  PROBE_MS,
+);
+connectivity.start();
+
 function recordRejection(raw: string, reason: string): void {
   const line = JSON.stringify({ at: new Date().toISOString(), raw, reason, decoded: explain(raw) });
   fs.appendFileSync(rejectedFile, `${line}\n`);
@@ -145,6 +155,7 @@ app.get('/api/health', (_req, res) => {
     // which `pending` alone would report as a healthy zero.
     unsynced: ledger.unsynced().length,
     failed: ledger.failed().length,
+    link: connectivity.snapshot(),
     tapsToday: all.filter((t) => t.day === today).length,
   });
 });
@@ -159,6 +170,7 @@ app.get('/api/state', (_req, res) => {
     pending: queue.pendingCount,
     unsynced: ledger.unsynced().length,
     failed: ledger.failed().length,
+    link: connectivity.snapshot(),
     roster: { size: roster.size, loadedAt: roster.lastLoadedAt },
   });
 });

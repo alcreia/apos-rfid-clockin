@@ -256,6 +256,21 @@ renamed tab — and they land on the next sweep once it is fixed. `SYNC_MAX_ATTE
 (default 6) and `RETRY_FAILED_MS` (default 600000) exist mostly so this can be tested
 without waiting seven minutes.
 
+**The footer badges, and what each one means:**
+
+| Badge | Colour | Meaning |
+|---|---|---|
+| `Tersimpan` | green | every accepted tap is in the Log |
+| `N belum masuk` | amber | still inside the retry ladder — nothing to do yet |
+| `N tidak terkirim` | red | the queue gave up; the reason is on `/dev` or in `npm run queue` |
+| `Google tidak terhubung · tap tetap tersimpan` | amber | the probe cannot reach the spreadsheet; taps still land in the ledger |
+| `Server tidak merespons` | red | the page cannot reach its own server — nothing is being recorded |
+
+The network badge needs a probe, because every request the kiosk makes goes to 127.0.0.1
+and keeps succeeding while the uplink is dead. It reads the spreadsheet's metadata
+(`PROBE_MS`, 30 s by default): one quota unit, no rows, and it fails for the reasons that
+matter — no network, revoked key, sheet unshared.
+
 ## Tests
 
 ```bash

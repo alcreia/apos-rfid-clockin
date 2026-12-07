@@ -106,6 +106,17 @@ export class GoogleSheetsSink implements ClockInSink {
     if (!res.ok) throw new Error(`append failed ${res.status}: ${await res.text()}`);
   }
 
+  /** Cheap reachability probe: spreadsheet metadata, one quota unit, reads no rows. */
+  async ping(): Promise<void> {
+    const res = await fetch(`${SHEETS}/${this.cfg.sheetId}?fields=properties.title`, {
+      headers: { Authorization: `Bearer ${await this.token()}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) {
+      throw new Error(`probe failed ${res.status}: ${(await res.text()).slice(0, 120)}`);
+    }
+  }
+
   async exists(day: string, uid: string): Promise<boolean> {
     const cols = await this.columns();
     const url =
