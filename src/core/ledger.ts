@@ -21,7 +21,20 @@ export type TapRecord = {
 };
 
 export type SyncedRecord = { type: 'synced'; id: string; at: string };
-export type LedgerRecord = TapRecord | SyncedRecord;
+/**
+ * The queue gave up. Without this record a give-up is invisible: the tap stays in
+ * "belum masuk" forever, with no reason on disk and nothing that would ever retry it.
+ */
+export type FailedRecord = { type: 'failed'; id: string; reason: string; attempts: number; at: string };
+/** A give-up that was put back on the queue, so it is pending again rather than failed. */
+export type RequeuedRecord = { type: 'requeued'; id: string; at: string };
+
+export type LedgerRecord = TapRecord | SyncedRecord | FailedRecord | RequeuedRecord;
+
+export type TapState =
+  | { state: 'pending' }
+  | { state: 'synced' }
+  | { state: 'failed'; reason: string; at: string };
 
 export class Ledger {
   constructor(readonly file: string) {
@@ -52,19 +65,60 @@ export class Ledger {
     return out;
   }
 
-  load(): { taps: TapRecord[]; synced: Set<string> } {
+  /**
+   * One pass over the file: every tap with its latest sync outcome.
+   *
+   * The switch is explicit on purpose. Treating "any record that is not a tap" as
+   * synced — the previous shape, `else synced.add(id)` — makes a failure record, or any
+   * record type added later, silently report as delivered.
+   */
+  status(): { taps: TapRecord[]; states: Map<string, TapState> } {
     const taps: TapRecord[] = [];
-    const synced = new Set<string>();
+    const states = new Map<string, TapState>();
     for (const r of this.read()) {
-      if (r.type === 'tap') taps.push(r);
-      else synced.add(r.id);
+      switch (r.type) {
+        case 'tap':
+          taps.push(r);
+          states.set(r.id, { state: 'pending' });
+          break;
+        case 'synced':
+          states.set(r.id, { state: 'synced' });
+          break;
+        case 'failed':
+          states.set(r.id, { state: 'failed', reason: r.reason, at: r.at });
+          break;
+        case 'requeued':
+          states.set(r.id, { state: 'pending' });
+          break;
+        default:
+          // Written by a newer version: unknown does not mean delivered.
+          break;
+      }
     }
+    return { taps, states };
+  }
+
+  load(): { taps: TapRecord[]; synced: Set<string> } {
+    const { taps, states } = this.status();
+    const synced = new Set<string>();
+    for (const [id, s] of states) if (s.state === 'synced') synced.add(id);
     return { taps, synced };
   }
 
   /** Taps accepted but not yet acknowledged by the sheet, oldest first. */
   unsynced(): TapRecord[] {
-    const { taps, synced } = this.load();
-    return taps.filter((t) => !synced.has(t.id));
+    const { taps, states } = this.status();
+    return taps.filter((t) => states.get(t.id)?.state !== 'synced');
+  }
+
+  /** Taps still not in the sheet whose retries are already exhausted. */
+  failed(): Array<{ tap: TapRecord; reason: string; at: string }> {
+    const { taps, states } = this.status();
+    const out: Array<{ tap: TapRecord; reason: string; at: string }> = [];
+    for (const t of taps) {
+      const s = states.get(t.id);
+      if (s?.state === 'failed') out.push({ tap: t, reason: s.reason, at: s.at });
+    }
+    return out;
   }
 }

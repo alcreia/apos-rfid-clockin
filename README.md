@@ -226,6 +226,36 @@ Every tap keeps `uidRaw` alongside the canonical UID in the ledger, so a mis-dec
 found later is recoverable by re-deriving the canonical value from the raw strings —
 no data loss. Fix `fromReaderDecimal` first anyway.
 
+## When the badge never clears
+
+`N belum masuk` means "accepted at the door, not yet in the Log". The queue retries on a
+ladder (1 s, 5 s, 30 s, 2 min, 5 min) and then **gives up** — and a give-up used to exist
+only as a line in a console that a hidden kiosk does not have. That is how four taps sat
+at the door forever while newer ones synced fine. Now a give-up is recorded and retried:
+
+- the reason is appended to `data/taps.jsonl` as a `failed` record; `/api/state` counts
+  them separately (`failed` vs `unsynced`);
+- the kiosk shows them in **red** as `N tidak terkirim`, distinct from amber `N belum masuk`;
+- `/dev` lists each one with its reason and a *retry all now* button;
+- the server re-queues them every `RETRY_FAILED_MS` (10 min), because a give-up is not a
+  verdict — the usual cause is an outage that outlived the backoff;
+- with `DEV=0` on the door, `npm run queue` prints the same list.
+
+```
+$ npm run queue
+1 taps in data\taps.jsonl
+  0 waiting to be written
+  1 given up
+
+given up — accepted at the door, never acknowledged by the sheet:
+  2026-12-07  8B17E350  Adrian Mulyana N.   No key or keyFile set.
+```
+
+If they keep failing, that reason *is* the cause — a revoked key, a missing share, a
+renamed tab — and they land on the next sweep once it is fixed. `SYNC_MAX_ATTEMPTS`
+(default 6) and `RETRY_FAILED_MS` (default 600000) exist mostly so this can be tested
+without waiting seven minutes.
+
 ## Tests
 
 ```bash

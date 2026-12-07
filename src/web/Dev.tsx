@@ -6,6 +6,7 @@ import { judge, measure, pushKey, type Burst, type Keystroke } from './burst.js'
 type Decoded = { cleaned: string; asDecimal: string | null; asHex: string | null };
 type Employee = { uid: string; name: string };
 type Rejected = { at: string; raw: string; reason: string; decoded?: Decoded };
+type Stuck = { id: string; uid: string; name: string; day: string; timestamp: string; reason: string; at: string };
 
 /** Mirror of src/core/uid.ts, so the page can show what a tap will decode to. */
 function fromReaderDecimal(value: string): string | null {
@@ -28,6 +29,7 @@ export default function Dev() {
   const [decoded, setDecoded] = useState<Decoded | null>(null);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [rejected, setRejected] = useState<Rejected[]>([]);
+  const [stuck, setStuck] = useState<Stuck[]>([]);
   const [name, setName] = useState('');
   const [notice, setNotice] = useState('');
   const [manualUid, setManualUid] = useState('');
@@ -45,12 +47,14 @@ export default function Dev() {
   const keys = useRef<Keystroke[]>([]);
 
   const refresh = useCallback(async () => {
-    const [roster, rejected] = await Promise.all([
+    const [roster, rejected, stuck] = await Promise.all([
       api<{ employees?: Employee[] }>('/api/dev/roster'),
       api<{ entries?: Rejected[] }>('/api/dev/rejected'),
+      api<{ entries?: Stuck[] }>('/api/dev/failed'),
     ]);
     if (roster.body?.employees) setEmployees(roster.body.employees);
     setRejected(rejected.body?.entries ?? []);
+    setStuck(stuck.body?.entries ?? []);
   }, []);
 
   useEffect(() => {
@@ -133,6 +137,12 @@ export default function Dev() {
     if (!dec) return setNotice('need a UID (8 hex) or a decimal value');
     const { status, body, networkError } = await postJson('/api/tap', { raw: dec });
     setNotice(networkError ? 'server unreachable' : `POST /api/tap ${dec} -> ${status} ${JSON.stringify(body)}`);
+    await refresh();
+  };
+
+  const retryAll = async () => {
+    const { body, networkError } = await postJson<{ requeued: number }>('/api/dev/retry', {});
+    setNotice(networkError ? 'server unreachable' : `re-queued ${body?.requeued ?? 0} tap(s)`);
     await refresh();
   };
 
@@ -327,6 +337,49 @@ export default function Dev() {
             {employees.length === 0 && (
               <tr>
                 <td colSpan={3}>empty — tap a card above and give it a name, or paste a list</td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </section>
+
+      <section className="panel">
+        <h2>
+          Not in the sheet ({stuck.length}){' '}
+          {stuck.length > 0 && (
+            <button className="ghost" onClick={() => void retryAll()}>
+              retry all now
+            </button>
+          )}
+        </h2>
+        <p className="dev__lead">
+          Accepted at the door, but the queue gave up before the Log acknowledged them — the reason
+          is recorded here instead of only in a console nobody can see. The kiosk badges these as
+          "tidak terkirim", and the server puts them back on the queue every 10 minutes.
+        </p>
+        <table className="dev__table">
+          <thead>
+            <tr>
+              <th>day</th>
+              <th>UID</th>
+              <th>name</th>
+              <th>reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {stuck.map((s) => (
+              <tr key={s.id}>
+                <td>{s.day}</td>
+                <td>
+                  <code>{s.uid}</code>
+                </td>
+                <td>{s.name}</td>
+                <td>{s.reason}</td>
+              </tr>
+            ))}
+            {stuck.length === 0 && (
+              <tr>
+                <td colSpan={4}>none — every accepted tap is in the Log</td>
               </tr>
             )}
           </tbody>

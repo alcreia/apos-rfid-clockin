@@ -395,3 +395,8 @@ button.ghost:hover {
   letter-spacing: 0.01em;
   color: var(--warn);
 }
+
+.badge--err {
+  color: var(--err);
+  border-color: rgba(239, 68, 68, 0.45);
+}

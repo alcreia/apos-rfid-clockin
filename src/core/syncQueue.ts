@@ -17,7 +17,8 @@ export type QueueOptions = {
   backoffMs?: number[];
   maxAttempts?: number;
   onSynced?: (id: string) => void;
-  onFailed?: (item: TapRecord, error: unknown) => void;
+  /** `attempts` is included so the give-up can be recorded with how hard it was tried. */
+  onFailed?: (item: TapRecord & { attempts: number }, error: unknown) => void;
   sleep?: (ms: number) => Promise<void>;
 };
 

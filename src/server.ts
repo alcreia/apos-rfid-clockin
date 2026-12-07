@@ -8,6 +8,7 @@ import { DedupeIndex } from './core/dedupe.js';
 import { Ledger, type TapRecord } from './core/ledger.js';
 import { Roster } from './core/roster.js';
 import { SyncQueue } from './core/syncQueue.js';
+import { requeueFailed } from './core/recovery.js';
 import { decode, explain } from './core/uid.js';
 import { mergeRoster, parseRosterText, rosterToCsv } from './core/import.js';
 import { GoogleSheetsSink, StubSink } from './sheets/sheets.js';
@@ -70,9 +71,18 @@ const sink =
       })
     : new StubSink(path.join(DATA, 'stub-sheet.jsonl'));
 
+const SYNC_MAX_ATTEMPTS = Number(process.env.SYNC_MAX_ATTEMPTS ?? 6);
+
 const queue = new SyncQueue(sink, {
+  maxAttempts: Number.isInteger(SYNC_MAX_ATTEMPTS) && SYNC_MAX_ATTEMPTS > 0 ? SYNC_MAX_ATTEMPTS : 6,
   onSynced: (id) => ledger.append({ type: 'synced', id, at: new Date().toISOString() }),
-  onFailed: (item, error) => console.error('[sync] gave up on', item.id, error),
+  // Persist the reason. A give-up used to exist only as a console line on a machine that
+  // has no console, so the door showed a number nobody could act on and nothing retried it.
+  onFailed: (item, error) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    ledger.append({ type: 'failed', id: item.id, reason, attempts: item.attempts, at: new Date().toISOString() });
+    console.error('[sync] gave up on', item.id, reason);
+  },
 });
 
 // --- boot replay: the ledger is the truth, everything else is derived from it ---
@@ -82,6 +92,17 @@ dedupe.load(taps);
 const firstTap = new Map<string, TapRecord>();
 for (const t of taps) firstTap.set(`${t.day}|${t.uid}`, t);
 for (const t of ledger.unsynced()) queue.enqueue(t);
+
+// A give-up is not final. The usual cause is an outage that outlived the backoff (the
+// ladder adds up to ~7 minutes), so sweep the failed set back onto the queue rather than
+// leaving a stuck count on the door for the rest of the machine's life.
+const RETRY_FAILED_MS = Number(process.env.RETRY_FAILED_MS ?? 600_000);
+if (Number.isFinite(RETRY_FAILED_MS) && RETRY_FAILED_MS > 0) {
+  setInterval(() => {
+    const n = requeueFailed(ledger, queue);
+    if (n > 0) console.error(`[sync] re-queued ${n} tap(s) that had given up`);
+  }, RETRY_FAILED_MS).unref();
+}
 
 function recordRejection(raw: string, reason: string): void {
   const line = JSON.stringify({ at: new Date().toISOString(), raw, reason, decoded: explain(raw) });
@@ -109,7 +130,7 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '2kb' }));
 
 app.get('/api/health', (_req, res) => {
-  const { taps: all, synced } = ledger.load();
+  const { taps: all } = ledger.load();
   const today = localDay(new Date(), TZ);
   res.json({
     ok: true,
@@ -122,21 +143,22 @@ app.get('/api/health', (_req, res) => {
     pending: queue.pendingCount,
     // Accepted but not in the sheet — includes taps whose queue retries were exhausted,
     // which `pending` alone would report as a healthy zero.
-    unsynced: all.filter((t) => !synced.has(t.id)).length,
+    unsynced: ledger.unsynced().length,
+    failed: ledger.failed().length,
     tapsToday: all.filter((t) => t.day === today).length,
   });
 });
 
 app.get('/api/state', (_req, res) => {
   const now = new Date();
-  const { taps: all, synced } = ledger.load();
   res.json({
     now: now.toISOString(),
     day: localDay(now, TZ),
     time: clockTime(now, TZ),
     mode: MODE,
     pending: queue.pendingCount,
-    unsynced: all.filter((t) => !synced.has(t.id)).length,
+    unsynced: ledger.unsynced().length,
+    failed: ledger.failed().length,
     roster: { size: roster.size, loadedAt: roster.lastLoadedAt },
   });
 });
@@ -218,6 +240,26 @@ if (DEV) {
         }
       });
     res.json({ entries });
+  });
+
+  /** Taps that never reached the sheet and already exhausted their retries. */
+  app.get('/api/dev/failed', (_req, res) => {
+    res.json({
+      entries: ledger.failed().map((f) => ({
+        id: f.tap.id,
+        uid: f.tap.uid,
+        name: f.tap.name,
+        day: f.tap.day,
+        timestamp: f.tap.timestamp,
+        reason: f.reason,
+        at: f.at,
+      })),
+    });
+  });
+
+  /** Put them back on the queue now, instead of waiting for the periodic sweep. */
+  app.post('/api/dev/retry', (_req, res) => {
+    res.json({ requeued: requeueFailed(ledger, queue) });
   });
 
   app.post('/api/dev/enroll', (req, res) => {

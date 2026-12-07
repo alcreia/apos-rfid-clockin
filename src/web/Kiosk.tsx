@@ -96,6 +96,7 @@ export default function Kiosk() {
   const [value, setValue] = useState('');
   const [outcome, setOutcome] = useState<Outcome>({ kind: 'idle' });
   const [unsaved, setUnsaved] = useState(0);
+  const [failed, setFailed] = useState(0);
   const [mode, setMode] = useState('stub');
   const timer = useRef<number | null>(null);
   const keys = useRef<Keystroke[]>([]);
@@ -118,11 +119,12 @@ export default function Kiosk() {
 
   useEffect(() => {
     const poll = async () => {
-      const { body } = await api<{ pending: number; unsynced: number; mode: string }>('/api/state');
+      const { body } = await api<{ pending: number; unsynced: number; failed: number; mode: string }>('/api/state');
       if (!body) return;
       // Queue length alone reads zero once retries are exhausted, which would show
       // "saved" for a tap that never reached the sheet.
       setUnsaved(body.pending + body.unsynced);
+      setFailed(body.failed);
       setMode(body.mode);
     };
     void poll();
@@ -200,9 +202,15 @@ export default function Kiosk() {
       </main>
 
       <footer className="kiosk__foot">
-        <span className={`badge ${unsaved > 0 ? 'badge--warn' : 'badge--ok'}`}>
-          {unsaved > 0 ? `${unsaved} belum masuk` : 'Tersimpan'}
-        </span>
+        {/* "gave up" is a different problem from "still trying", and only the first one
+            needs somebody to act. */}
+        {failed > 0 ? (
+          <span className="badge badge--err">{failed} tidak terkirim</span>
+        ) : unsaved > 0 ? (
+          <span className="badge badge--warn">{unsaved} belum masuk</span>
+        ) : (
+          <span className="badge badge--ok">Tersimpan</span>
+        )}
         {mode === 'stub' && <span className="badge badge--stub">stub mode — not writing to Google</span>}
       </footer>
     </div>
